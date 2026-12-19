@@ -23,14 +23,24 @@ export default function TimelineView({
     // Group events by date
     const groupedEvents: Record<string, TimelineEvent[]> = {};
     events.forEach(event => {
-        const date = new Date(event.time).toLocaleDateString();
-        if (!groupedEvents[date]) groupedEvents[date] = [];
-        groupedEvents[date].push(event);
+        const eventDate = new Date(event.time);
+        if (Number.isNaN(eventDate.getTime())) return;
+
+        const dateKey = [
+            eventDate.getFullYear(),
+            String(eventDate.getMonth() + 1).padStart(2, '0'),
+            String(eventDate.getDate()).padStart(2, '0'),
+        ].join('-');
+        if (!groupedEvents[dateKey]) groupedEvents[dateKey] = [];
+        groupedEvents[dateKey].push(event);
     });
 
-    const sortedDates = Object.keys(groupedEvents).sort((a, b) =>
-        new Date(b).getTime() - new Date(a).getTime()
-    );
+    const sortedDates = Object.keys(groupedEvents).sort((a, b) => b.localeCompare(a));
+
+    const formatDate = (dateKey: string) => {
+        const [year, month, day] = dateKey.split('-').map(Number);
+        return new Date(year, month - 1, day).toLocaleDateString();
+    };
 
     return (
         <div className="w-full h-full p-4 overflow-y-auto">
@@ -73,7 +83,7 @@ export default function TimelineView({
                         <div className="flex items-center mb-3">
                             <div className="w-[100px] pr-4 text-right">
                                 <span className="font-mono text-[10px] text-accent">
-                                    {date}
+                                    {formatDate(date)}
                                 </span>
                             </div>
                             <div className="w-3 h-3 rounded-full bg-accent border-2 border-bg-primary z-10 relative" />
@@ -82,7 +92,7 @@ export default function TimelineView({
 
                         {/* Events for this date */}
                         <div className="space-y-2">
-                            {groupedEvents[date]
+                            {[...groupedEvents[date]]
                                 .sort((a, b) => new Date(b.time).getTime() - new Date(a.time).getTime())
                                 .map((event, idx) => {
                                     const entity = getEntity(event.entity);

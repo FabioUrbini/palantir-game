@@ -3,6 +3,7 @@
 import type { TimelineEvent, Entity, Alert } from '../data/ontology';
 import { mulberry32, pickRandom } from './seed';
 import { EVENT_TEMPLATES } from '../data/templates';
+import { enhanceInteractiveEvent } from './advancedAlerts';
 
 // Operation start (epoch)
 const EPOCH = new Date('2025-11-01T00:00:00Z').getTime();
@@ -70,53 +71,13 @@ export function generateEvents(
         if (severity === 'critical' && rng() < 0.8) {
             event.requiresResponse = true;
             event.responseDeadline = new Date(EPOCH + m * 60000 + 180000).toISOString(); // 3 min deadline
-            event.responseOptions = [
-                {
-                    id: 'investigate',
-                    label: 'Launch Full Investigation',
-                    cost: { budget: 500, agents: 2, dataCredits: 2 },
-                    effect: 'Dedicate resources to thoroughly investigate this threat. May reveal hidden connections.',
-                },
-                {
-                    id: 'monitor',
-                    label: 'Enhanced Monitoring',
-                    cost: { agents: 1 },
-                    effect: 'Assign an analyst to continuously monitor this entity. Lower cost approach.',
-                },
-                {
-                    id: 'dismiss',
-                    label: 'Acknowledge Only',
-                    cost: {},
-                    effect: 'Mark as reviewed without taking action. Threat may escalate if ignored.',
-                },
-            ];
         } else if (severity === 'high' && rng() < 0.3) {
             // High-severity events also get interactive alerts (30% chance)
             event.requiresResponse = true;
             event.responseDeadline = new Date(EPOCH + m * 60000 + 240000).toISOString(); // 4 min deadline
-            event.responseOptions = [
-                {
-                    id: 'investigate',
-                    label: 'Investigate Further',
-                    cost: { budget: 250, agents: 1, dataCredits: 1 },
-                    effect: 'Deploy resources to investigate this developing situation.',
-                },
-                {
-                    id: 'monitor',
-                    label: 'Monitor Situation',
-                    cost: { dataCredits: 1 },
-                    effect: 'Continue monitoring without immediate action.',
-                },
-                {
-                    id: 'dismiss',
-                    label: 'Mark as Routine',
-                    cost: {},
-                    effect: 'Classify as routine event. May miss early warning signs.',
-                },
-            ];
         }
 
-        events.push(event);
+        events.push(event.requiresResponse ? enhanceInteractiveEvent(event, entity) : event);
     }
 
     // Return only last 200 events for performance

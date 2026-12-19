@@ -84,6 +84,11 @@ export default function AlertHistory({ events, dismissedAlertIds, onClose, onRev
                                                 >
                                                     {event.severity.toUpperCase()}
                                                 </span>
+                                                {event.alertPriority && (
+                                                    <span className="font-mono text-[7px] tracking-[1px] text-[var(--text-secondary)]">
+                                                        {event.alertPriority.toUpperCase()}
+                                                    </span>
+                                                )}
                                             </div>
                                             <span className="font-mono text-[7px] text-[var(--text-secondary)]">
                                                 {new Date(event.time).toLocaleTimeString()}
@@ -94,6 +99,17 @@ export default function AlertHistory({ events, dismissedAlertIds, onClose, onRev
                                         <p className="font-body text-[10px] text-white mb-2 leading-relaxed">
                                             {event.label}
                                         </p>
+
+                                        <div className="mb-2 flex items-center justify-between gap-2">
+                                            <span className="font-mono text-[7px] tracking-[1px] text-[var(--text-secondary)]">
+                                                STAGE {event.alertStage || 1}
+                                            </span>
+                                            {event.alertOutcome && (
+                                                <span className="font-mono text-[7px] tracking-[1px] text-[var(--text-tertiary)] text-right">
+                                                    {event.alertOutcome}
+                                                </span>
+                                            )}
+                                        </div>
 
                                         {/* Status */}
                                         <div className="flex items-center justify-between">

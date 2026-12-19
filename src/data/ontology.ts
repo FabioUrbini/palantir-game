@@ -92,6 +92,13 @@ export interface TimelineEvent {
     responseOptions?: ResponseOption[];
     responseDeadline?: string;  // ISO 8601
     playerResponse?: string;    // selected option id
+    alertStatus?: 'open' | 'resolved' | 'dismissed';
+    alertPriority?: 'urgent' | 'priority' | 'standard' | 'deferred';
+    alertScore?: number;
+    alertStage?: number;
+    alertChainId?: string;
+    alertOutcome?: string;
+    recommendedResponseId?: string;
 }
 
 export interface Achievement {
@@ -109,11 +116,31 @@ export interface Achievement {
     points: number;         // achievement points
 }
 
+export interface ResponseCost {
+    budget?: number;
+    agents?: number;
+    dataCredits?: number;
+    influence?: number;
+}
+
+export interface AlertFollowUp {
+    label: string;
+    severity: 'critical' | 'high' | 'medium' | 'low';
+    deadlineMinutes: number;
+}
+
 export interface ResponseOption {
     id: string;
     label: string;
-    cost: { budget?: number; agents?: number; dataCredits?: number };
+    cost: ResponseCost;
     effect: string;  // description of consequence
+    successRate?: number;
+    tradeoff?: string;
+    riskDelta?: {
+        min: number;
+        max: number;
+    };
+    followUp?: AlertFollowUp;
 }
 
 export interface DataSource {

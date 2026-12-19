@@ -53,6 +53,9 @@ export default function Dashboard() {
     const alertHistoryCount = state.events.filter(e =>
         e.requiresResponse && (dismissedAlerts.has(e.id) || e.playerResponse)
     ).length;
+    const queuedAlerts = state.events.filter(e =>
+        e.requiresResponse && !e.playerResponse && !dismissedAlerts.has(e.id)
+    ).length;
 
     return (
         <div className="h-screen w-screen flex flex-col overflow-hidden bg-[var(--bg-primary)]">
@@ -234,6 +237,7 @@ export default function Dashboard() {
                 <InteractiveAlert
                     event={activeAlert}
                     resources={state.playerResources}
+                    queuedAlerts={queuedAlerts}
                     onRespond={handleAlertResponse}
                     onDismiss={dismissAlert}
                 />

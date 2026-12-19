@@ -10,7 +10,8 @@ import { updateObjectiveProgress, applyObjectiveRewards } from '../engine/object
 import { checkAchievements, calculateScore } from '../engine/achievements';
 import { investigatePath, initializeInvestigationBranches, calculateThreatReduction, getMaxInvestigationLevel } from '../engine/investigation';
 import { updateAllConnections, applyNetworkEffects, disruptConnection } from '../engine/relationships';
-import { loadPlayerState, savePlayerState, type PersistedState } from './usePersistence';
+import { getAlertQueue, mergeAlertEvents } from '../engine/advancedAlerts';
+import { createPersistedState, loadPlayerState, savePlayerState, type PersistedState } from './usePersistence';
 import { useToast } from './useToast';
 import type { SimulationState, Entity, TimelineEvent, Achievement, InvestigationPath } from '../data/ontology';
 
@@ -34,6 +35,62 @@ export interface UseSimulationReturn {
     clearNewAchievements: () => void;
 }
 
+function mergeSimulationState(generatedState: SimulationState, previousState: SimulationState): SimulationState {
+    const previousEntities = new Map(previousState.entities.map(entity => [entity.id, entity]));
+    const previousObjectives = new Map(previousState.objectives.map(objective => [objective.id, objective]));
+    const previousAchievements = new Map(previousState.achievements.map(achievement => [achievement.id, achievement]));
+    const riskAdjustedEntityIds = new Set(
+        previousState.consequenceLogs
+            .map(log => log.entityId)
+            .filter((entityId): entityId is number => entityId !== undefined)
+    );
+
+    return {
+        ...generatedState,
+        entities: generatedState.entities.map(entity => {
+            const previousEntity = previousEntities.get(entity.id);
+            if (!previousEntity) {
+                return entity;
+            }
+
+            return {
+                ...entity,
+                playerFlags: previousEntity.playerFlags,
+                investigationLevel: previousEntity.investigationLevel,
+                investigationBranches: previousEntity.investigationBranches,
+                lastActionTime: previousEntity.lastActionTime,
+                risk: riskAdjustedEntityIds.has(entity.id) ? previousEntity.risk : entity.risk,
+                threat: riskAdjustedEntityIds.has(entity.id) ? previousEntity.threat : entity.threat,
+                totalEvidenceQuality: previousEntity.totalEvidenceQuality ?? entity.totalEvidenceQuality,
+            };
+        }),
+        events: mergeAlertEvents(generatedState.events, previousState.events),
+        playerResources: {
+            ...generatedState.playerResources,
+            ...previousState.playerResources,
+        },
+        objectives: generatedState.objectives.map(objective => {
+            const previousObjective = previousObjectives.get(objective.id);
+            return previousObjective
+                ? { ...objective, status: previousObjective.status }
+                : objective;
+        }),
+        achievements: generatedState.achievements.map(achievement => {
+            const previousAchievement = previousAchievements.get(achievement.id);
+            return previousAchievement
+                ? {
+                    ...achievement,
+                    unlocked: previousAchievement.unlocked,
+                    unlockedAt: previousAchievement.unlockedAt,
+                    progress: previousAchievement.progress,
+                }
+                : achievement;
+        }),
+        consequenceLogs: previousState.consequenceLogs,
+        totalScore: previousState.totalScore,
+    };
+}
+
 /**
  * Master hook that drives the entire simulation dashboard
  * - Ticks every second for counter animations
@@ -46,59 +103,87 @@ export interface UseSimulationReturn {
  */
 export function useSimulation(): UseSimulationReturn {
     const { showToast } = useToast();
+    const [savedState] = useState<PersistedState | null>(() => loadPlayerState());
     const [state, setState] = useState<SimulationState>(() => {
         const generatedState = getSimulationState();
-        const savedState = loadPlayerState();
 
         if (!savedState) {
             return generatedState;
         }
 
-        // Merge saved player data with fresh procedural generation
-        const mergedEntities = generatedState.entities.map(entity => {
-            const savedEntity = savedState.entityStates[entity.id];
-            if (savedEntity) {
+        return mergeSimulationState(generatedState, {
+            ...generatedState,
+            entities: generatedState.entities.map(entity => {
+                const savedEntity = savedState.entityStates[entity.id];
+                if (!savedEntity) {
+                    return entity;
+                }
+
                 return {
                     ...entity,
                     investigationLevel: savedEntity.investigationLevel,
                     playerFlags: savedEntity.flags,
+                    investigationBranches: savedEntity.investigationBranches,
+                    lastActionTime: savedEntity.lastActionTime,
+                    risk: savedEntity.risk ?? entity.risk,
+                    threat: savedEntity.threat ?? entity.threat,
+                    totalEvidenceQuality: savedEntity.totalEvidenceQuality,
                 };
-            }
-            return entity;
-        });
-
-        const mergedObjectives = generatedState.objectives.map(obj => {
-            const savedStatus = savedState.objectiveStates[obj.id];
-            if (savedStatus) {
-                return { ...obj, status: savedStatus };
-            }
-            return obj;
-        });
-
-        return {
-            ...generatedState,
-            entities: mergedEntities,
-            objectives: mergedObjectives,
+            }),
+            events: mergeAlertEvents(generatedState.events, savedState.trackedAlerts || []),
             playerResources: {
                 ...generatedState.playerResources,
                 ...savedState.playerResources,
             },
-        };
+            objectives: generatedState.objectives.map(objective => {
+                const savedStatus = savedState.objectiveStates[objective.id];
+                return savedStatus
+                    ? { ...objective, status: savedStatus }
+                    : objective;
+            }),
+            achievements: savedState.achievements,
+            consequenceLogs: savedState.consequenceLogs,
+            totalScore: savedState.totalScore,
+        });
     });
     const [selectedEntityId, setSelectedEntityId] = useState<number | null>(null);
-    const [enabledSources, setEnabledSources] = useState<Set<string>>(
-        () => new Set(['SIGINT', 'FININT', 'OSINT', 'HUMINT', 'GEOINT', 'CYBER', 'SATCOM', 'SOCMED'])
-    );
+    const [enabledSources, setEnabledSources] = useState<Set<string>>(() => new Set(
+        savedState?.enabledSources.length
+            ? savedState.enabledSources
+            : ['SIGINT', 'FININT', 'OSINT', 'HUMINT', 'GEOINT', 'CYBER', 'SATCOM', 'SOCMED']
+    ));
     const [activeView, setActiveView] = useState<'graph' | 'map' | 'analytics' | 'timeline' | 'query'>('graph');
     const [timeSpeed, setTimeSpeed] = useState<number>(1);
     const [activeAlert, setActiveAlert] = useState<TimelineEvent | null>(null);
     const [dismissedAlerts, setDismissedAlerts] = useState<Set<number>>(() => {
-        const savedState = loadPlayerState();
-        return savedState ? new Set(savedState.dismissedAlerts) : new Set();
+        return new Set(savedState?.dismissedAlerts ?? []);
     });
-    const [viewsVisited, setViewsVisited] = useState<Set<string>>(new Set(['graph']));
+    const [viewsVisited, setViewsVisited] = useState<Set<string>>(() => new Set(
+        savedState?.viewsVisited.length ? savedState.viewsVisited : ['graph']
+    ));
     const [newAchievements, setNewAchievements] = useState<Achievement[]>([]);
-    const sessionStartTime = useRef<number>(Date.now());
+    const sessionStartTime = useRef<number>(savedState?.sessionStartTime ?? Date.now());
+    const timeSpeedRef = useRef(timeSpeed);
+    const stateRef = useRef(state);
+    const dismissedAlertsRef = useRef(dismissedAlerts);
+    const enabledSourcesRef = useRef(enabledSources);
+    const viewsVisitedRef = useRef(viewsVisited);
+
+    timeSpeedRef.current = timeSpeed;
+    stateRef.current = state;
+    dismissedAlertsRef.current = dismissedAlerts;
+    enabledSourcesRef.current = enabledSources;
+    viewsVisitedRef.current = viewsVisited;
+
+    const saveCurrentState = useCallback(() => {
+        savePlayerState(createPersistedState(
+            stateRef.current,
+            dismissedAlertsRef.current,
+            enabledSourcesRef.current,
+            viewsVisitedRef.current,
+            sessionStartTime.current
+        ));
+    }, []);
 
     useEffect(() => {
         // Tick every second for counter animations (faster at higher speeds)
@@ -106,31 +191,33 @@ export function useSimulation(): UseSimulationReturn {
             setState(prev => ({
                 ...prev,
                 tick: Date.now(),
-                sources: updateSourceCounters(prev.sources, timeSpeed),
+                sources: updateSourceCounters(prev.sources, timeSpeedRef.current),
             }));
         }, 1000);
 
+        return () => clearInterval(fastInterval);
+    }, []);
+
+    useEffect(() => {
         // Tick for full state regeneration (more frequently at higher speeds)
         const slowInterval = setInterval(() => {
             setState(prev => {
-                const newState = getSimulationState(timeSpeed);
+                const currentSpeed = timeSpeedRef.current;
+                const newState = getSimulationState(currentSpeed);
                 // Update connection dynamics
                 const updatedConnections = updateAllConnections(
                     newState.connections,
                     newState.entities,
-                    Math.max(1000, 30000 / timeSpeed)
+                    Math.max(1000, 30000 / currentSpeed)
                 );
-                return {
+                return mergeSimulationState({
                     ...newState,
                     connections: updatedConnections,
-                };
+                }, prev);
             });
         }, Math.max(1000, 30000 / timeSpeed));
 
-        return () => {
-            clearInterval(fastInterval);
-            clearInterval(slowInterval);
-        };
+        return () => clearInterval(slowInterval);
     }, [timeSpeed]);
 
     // Resource regeneration system
@@ -223,28 +310,30 @@ export function useSimulation(): UseSimulationReturn {
     // Achievement checking
     useEffect(() => {
         const achievementInterval = setInterval(() => {
+            const currentState = stateRef.current;
             const result = checkAchievements(
-                state.achievements,
-                state.entities,
-                state.objectives,
-                state.events,
-                state.playerResources,
-                viewsVisited,
-                enabledSources,
+                currentState.achievements,
+                currentState.entities,
+                currentState.objectives,
+                currentState.events,
+                currentState.playerResources,
+                viewsVisitedRef.current,
+                enabledSourcesRef.current,
                 sessionStartTime.current
             );
 
+            setState(prev => ({
+                ...prev,
+                achievements: result.achievements,
+                totalScore: calculateScore(
+                    result.achievements,
+                    prev.objectives,
+                    prev.entities,
+                    prev.playerResources
+                ),
+            }));
+
             if (result.newlyUnlocked.length > 0) {
-                setState(prev => ({
-                    ...prev,
-                    achievements: result.achievements,
-                    totalScore: calculateScore(
-                        result.achievements,
-                        prev.objectives,
-                        prev.entities,
-                        prev.playerResources
-                    ),
-                }));
                 setNewAchievements(prev => [...prev, ...result.newlyUnlocked]);
 
                 // Show toast for each new achievement
@@ -259,84 +348,18 @@ export function useSimulation(): UseSimulationReturn {
         }, 3000); // Check every 3 seconds
 
         return () => clearInterval(achievementInterval);
-    }, [state.achievements, state.entities, state.objectives, state.events, state.playerResources, viewsVisited, enabledSources, showToast]);
-
-    // Auto-save player state every 10 seconds
-    useEffect(() => {
-        const saveInterval = setInterval(() => {
-            const entityStates: PersistedState['entityStates'] = {};
-            state.entities.forEach(e => {
-                if (e.investigationLevel || e.playerFlags) {
-                    entityStates[e.id] = {
-                        investigationLevel: e.investigationLevel || 0,
-                        flags: e.playerFlags || {
-                            priority: false,
-                            watchlist: false,
-                            investigated: false,
-                            resolved: false
-                        }
-                    };
-                }
-            });
-
-            const objectiveStates: PersistedState['objectiveStates'] = {};
-            state.objectives.forEach(o => {
-                objectiveStates[o.id] = o.status;
-            });
-
-            savePlayerState({
-                playerResources: {
-                    budget: state.playerResources.budget,
-                    agents: state.playerResources.agents,
-                    dataCredits: state.playerResources.dataCredits,
-                    influence: state.playerResources.influence
-                },
-                entityStates,
-                dismissedAlerts: Array.from(dismissedAlerts),
-                objectiveStates,
-                savedAt: Date.now()
-            });
-        }, 10000); // Every 10 seconds
-
-        return () => clearInterval(saveInterval);
-    }, [state.entities, state.objectives, state.playerResources, dismissedAlerts]);
+    }, [showToast]);
 
     // Periodic state persistence (every 15 seconds)
     useEffect(() => {
-        const saveInterval = setInterval(() => {
-            const entityStates: PersistedState['entityStates'] = {};
-            state.entities.forEach(entity => {
-                if (entity.playerFlags || entity.investigationLevel) {
-                    entityStates[entity.id] = {
-                        investigationLevel: entity.investigationLevel || 0,
-                        flags: entity.playerFlags || {
-                            priority: false,
-                            watchlist: false,
-                            investigated: false,
-                            resolved: false,
-                        },
-                    };
-                }
-            });
+        const saveInterval = setInterval(saveCurrentState, 15000);
+        window.addEventListener('beforeunload', saveCurrentState);
 
-            const objectiveStates: PersistedState['objectiveStates'] = {};
-            state.objectives.forEach(obj => {
-                objectiveStates[obj.id] = obj.status;
-            });
-
-            const persistedState: PersistedState = {
-                playerResources: state.playerResources,
-                entityStates,
-                dismissedAlerts: Array.from(dismissedAlerts),
-                objectiveStates,
-                savedAt: Date.now(),
-            };
-
-            savePlayerState(persistedState);
-        }, 15000); // Save every 15 seconds
-
-        return () => clearInterval(saveInterval);
-    }, [state.entities, state.objectives, state.playerResources, dismissedAlerts]);
+        return () => {
+            clearInterval(saveInterval);
+            window.removeEventListener('beforeunload', saveCurrentState);
+        };
+    }, [saveCurrentState]);
 
     // Track view changes for achievements
     useEffect(() => {
@@ -351,13 +374,10 @@ export function useSimulation(): UseSimulationReturn {
     useEffect(() => {
         if (activeAlert) return;
 
-        const interactiveEvents = state.events.filter(
-            e => e.requiresResponse && !e.playerResponse && !dismissedAlerts.has(e.id)
-        );
+        const interactiveEvents = getAlertQueue(state.events, dismissedAlerts);
 
         if (interactiveEvents.length > 0) {
-            const criticalEvent = interactiveEvents.find(e => e.severity === 'critical');
-            setActiveAlert(criticalEvent || interactiveEvents[0]);
+            setActiveAlert(interactiveEvents[0]);
         }
     }, [state.events, dismissedAlerts, activeAlert]);
 
@@ -545,10 +565,12 @@ export function useSimulation(): UseSimulationReturn {
             const budgetCost = option.cost.budget || 0;
             const agentCost = option.cost.agents || 0;
             const dataCreditCost = option.cost.dataCredits || 0;
+            const influenceCost = option.cost.influence || 0;
 
             if (prev.playerResources.budget < budgetCost) return prev;
             if (prev.playerResources.agents < agentCost) return prev;
             if (prev.playerResources.dataCredits < dataCreditCost) return prev;
+            if (prev.playerResources.influence < influenceCost) return prev;
 
             // APPLY CONSEQUENCES
             const consequences = applyAlertResponseConsequences(
@@ -559,16 +581,27 @@ export function useSimulation(): UseSimulationReturn {
 
             const updatedEvents = prev.events.map(e => {
                 if (e.id === eventId) {
-                    return { ...e, playerResponse: optionId };
+                    return {
+                        ...e,
+                        playerResponse: optionId,
+                        alertStatus: 'resolved' as const,
+                        alertOutcome: consequences.log?.message,
+                    };
                 }
                 return e;
             });
+
+            if (consequences.followUpEvent && !updatedEvents.some(e => e.id === consequences.followUpEvent?.id)) {
+                updatedEvents.push(consequences.followUpEvent);
+                updatedEvents.sort((left, right) => new Date(left.time).getTime() - new Date(right.time).getTime());
+            }
 
             const updatedResources = {
                 ...prev.playerResources,
                 budget: prev.playerResources.budget - budgetCost,
                 agents: prev.playerResources.agents - agentCost,
                 dataCredits: prev.playerResources.dataCredits - dataCreditCost,
+                influence: prev.playerResources.influence - influenceCost,
             };
 
             const updatedLogs = consequences.log
@@ -594,6 +627,14 @@ export function useSimulation(): UseSimulationReturn {
                 next.add(activeAlert.id);
                 return next;
             });
+            setState(prev => ({
+                ...prev,
+                events: prev.events.map(event =>
+                    event.id === activeAlert.id
+                        ? { ...event, alertStatus: 'dismissed' as const }
+                        : event
+                ),
+            }));
         }
         setActiveAlert(null);
     }, [activeAlert]);
@@ -604,6 +645,14 @@ export function useSimulation(): UseSimulationReturn {
             next.delete(event.id);
             return next;
         });
+        setState(prev => ({
+            ...prev,
+            events: prev.events.map(currentEvent =>
+                currentEvent.id === event.id
+                    ? { ...currentEvent, alertStatus: 'open' as const }
+                    : currentEvent
+            ),
+        }));
         setActiveAlert(event);
     }, []);
 

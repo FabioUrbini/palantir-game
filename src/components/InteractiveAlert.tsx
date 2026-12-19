@@ -9,11 +9,12 @@ import { useState, useEffect } from 'react';
 interface InteractiveAlertProps {
     event: TimelineEvent;
     resources: PlayerResources;
+    queuedAlerts: number;
     onRespond: (eventId: number, optionId: string) => void;
     onDismiss: () => void;
 }
 
-export default function InteractiveAlert({ event, resources, onRespond, onDismiss }: InteractiveAlertProps) {
+export default function InteractiveAlert({ event, resources, queuedAlerts, onRespond, onDismiss }: InteractiveAlertProps) {
     const [timeLeft, setTimeLeft] = useState<number>(0);
 
     useEffect(() => {
@@ -39,6 +40,7 @@ export default function InteractiveAlert({ event, resources, onRespond, onDismis
         if (cost.budget && resources.budget < cost.budget) return false;
         if (cost.agents && resources.agents < cost.agents) return false;
         if (cost.dataCredits && resources.dataCredits < cost.dataCredits) return false;
+        if (cost.influence && resources.influence < cost.influence) return false;
         return true;
     };
 
@@ -63,10 +65,10 @@ export default function InteractiveAlert({ event, resources, onRespond, onDismis
                         />
                         <div>
                             <div className="font-mono text-[8px] tracking-[2px] text-[var(--text-secondary)]">
-                                {event.severity.toUpperCase()} ALERT
+                                {event.alertPriority?.toUpperCase() || event.severity.toUpperCase()} ALERT
                             </div>
                             <div className="font-mono text-[11px] font-semibold text-white">
-                                REQUIRES IMMEDIATE RESPONSE
+                                STAGE {event.alertStage || 1} INCIDENT RESPONSE
                             </div>
                         </div>
                     </div>
@@ -89,12 +91,23 @@ export default function InteractiveAlert({ event, resources, onRespond, onDismis
                 <div className="p-5">
                     {/* Message */}
                     <div className="mb-5">
-                        <div className="font-mono text-[9px] tracking-[1px] text-[var(--text-secondary)] mb-2">
-                            INTELLIGENCE SUMMARY
+                        <div className="flex items-center justify-between mb-2 gap-3">
+                            <div className="font-mono text-[9px] tracking-[1px] text-[var(--text-secondary)]">
+                                INTELLIGENCE SUMMARY
+                            </div>
+                            <div className="flex items-center gap-2 text-[7px] font-mono tracking-[1px] text-[var(--text-secondary)]">
+                                <span>QUEUE {queuedAlerts}</span>
+                                {event.alertChainId && <span>CHAIN {event.alertChainId.replace('chain-', '')}</span>}
+                            </div>
                         </div>
                         <p className="font-body text-[13px] text-white leading-relaxed">
                             {event.label}
                         </p>
+                        {event.alertOutcome && (
+                            <p className="mt-2 font-body text-[10px] text-[var(--text-secondary)] leading-relaxed">
+                                Latest outcome: {event.alertOutcome}
+                            </p>
+                        )}
                     </div>
 
                     {/* Response Options */}
@@ -142,6 +155,11 @@ export default function InteractiveAlert({ event, resources, onRespond, onDismis
                                                         {option.cost.dataCredits}DC
                                                     </span>
                                                 )}
+                                                {option.cost.influence && (
+                                                    <span className="font-mono text-[8px] text-[var(--text-secondary)]">
+                                                        {option.cost.influence}INF
+                                                    </span>
+                                                )}
                                             </div>
                                         )}
                                     </div>
@@ -149,6 +167,21 @@ export default function InteractiveAlert({ event, resources, onRespond, onDismis
                                     <p className="font-body text-[9px] text-[var(--text-secondary)] leading-relaxed">
                                         {option.effect}
                                     </p>
+                                    <div className="mt-2 flex items-center justify-between gap-3">
+                                        <span className="font-mono text-[7px] tracking-[1px] text-[var(--text-tertiary)]">
+                                            SUCCESS {(option.successRate ? Math.round(option.successRate * 100) : 0)}%
+                                        </span>
+                                        {option.tradeoff && (
+                                            <span className="font-mono text-[7px] tracking-[1px] text-[var(--text-secondary)] text-right">
+                                                {option.tradeoff}
+                                            </span>
+                                        )}
+                                    </div>
+                                    {option.followUp && (
+                                        <div className="mt-2 font-mono text-[7px] tracking-[1px] text-accent">
+                                            FOLLOW-UP: {option.followUp.severity.toUpperCase()} review within {option.followUp.deadlineMinutes}m
+                                        </div>
+                                    )}
                                 </button>
                             );
                         })}

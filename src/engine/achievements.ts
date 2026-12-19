@@ -246,7 +246,7 @@ export function checkAchievements(
     enabledSources: Set<string>,
     sessionStartTime: number
 ): { achievements: Achievement[]; newlyUnlocked: Achievement[] } {
-    const updatedAchievements = [...achievements];
+    const updatedAchievements = achievements.map(achievement => ({ ...achievement }));
     const newlyUnlocked: Achievement[] = [];
 
     // Helper to unlock achievement

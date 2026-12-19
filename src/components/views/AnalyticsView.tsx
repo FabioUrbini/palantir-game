@@ -288,7 +288,7 @@ export default function AnalyticsView({
                             </tr>
                         </thead>
                         <tbody>
-                            {entities
+                            {[...entities]
                                 .sort((a, b) => b.risk - a.risk)
                                 .slice(0, 10)
                                 .map(entity => (

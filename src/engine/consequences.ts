@@ -2,6 +2,18 @@
 
 import type { Entity, Connection, ConsequenceLog, TimelineEvent } from '../data/ontology';
 import { mulberry32, pickRandom } from './seed';
+import { createFollowUpEvent } from './advancedAlerts';
+
+function getThreatFromRisk(risk: number): Entity['threat'] {
+    if (risk >= 75) return 'critical';
+    if (risk >= 50) return 'high';
+    if (risk >= 25) return 'medium';
+    return 'low';
+}
+
+function hashOptionId(optionId: string): number {
+    return optionId.split('').reduce((acc, char) => acc + char.charCodeAt(0), 0);
+}
 
 /**
  * Apply investigation consequences based on investigation level
@@ -101,10 +113,12 @@ export function applyAlertResponseConsequences(
 ): {
     entities: Entity[];
     log: ConsequenceLog | null;
+    followUpEvent: TimelineEvent | null;
 } {
     const result = {
         entities: [...entities],
         log: null as ConsequenceLog | null,
+        followUpEvent: null as TimelineEvent | null,
     };
 
     const targetEntity = entities.find(e => e.id === event.entity);
@@ -114,64 +128,39 @@ export function applyAlertResponseConsequences(
     if (entityIndex === -1) return result;
 
     const updatedEntity = { ...result.entities[entityIndex] };
+    const option = event.responseOptions?.find(response => response.id === optionId);
+    const rng = mulberry32(event.id * 97 + hashOptionId(optionId) + (event.alertStage || 1) * 31);
 
-    switch (optionId) {
-        case 'investigate':
-            // Full investigation reduces risk by 20-40
-            const reduction = 20 + Math.random() * 20;
-            updatedEntity.risk = Math.max(0, updatedEntity.risk - reduction);
-
-            // Update threat level
-            if (updatedEntity.risk < 25) {
-                updatedEntity.threat = 'low';
-            } else if (updatedEntity.risk < 50) {
-                updatedEntity.threat = 'medium';
-            } else if (updatedEntity.risk < 75) {
-                updatedEntity.threat = 'high';
-            }
-
-            result.log = {
-                id: `consequence_alert_${event.id}_${Date.now()}`,
-                time: Date.now(),
-                type: 'alert_response',
-                message: `Alert response: Full investigation neutralized ${updatedEntity.name} threat by ${Math.round(reduction)}%`,
-                entityId: updatedEntity.id,
-            };
-            break;
-
-        case 'monitor':
-            // Monitoring prevents further escalation (freeze risk)
-            updatedEntity.risk = Math.max(0, updatedEntity.risk - 5);
-
-            result.log = {
-                id: `consequence_alert_${event.id}_${Date.now()}`,
-                time: Date.now(),
-                type: 'alert_response',
-                message: `Alert response: Enhanced monitoring stabilized ${updatedEntity.name} threat level`,
-                entityId: updatedEntity.id,
-            };
-            break;
-
-        case 'dismiss':
-            // Dismissing allows threat to escalate slightly
-            updatedEntity.risk = Math.min(100, updatedEntity.risk + 10);
-
-            // Update threat level
-            if (updatedEntity.risk >= 75) {
-                updatedEntity.threat = 'critical';
-            } else if (updatedEntity.risk >= 50) {
-                updatedEntity.threat = 'high';
-            }
-
-            result.log = {
-                id: `consequence_alert_${event.id}_${Date.now()}`,
-                time: Date.now(),
-                type: 'alert_response',
-                message: `Alert dismissed: ${updatedEntity.name} threat escalated by 10%`,
-                entityId: updatedEntity.id,
-            };
-            break;
+    if (!option) {
+        return result;
     }
+
+    const riskBand = option.riskDelta || { min: 5, max: 12 };
+    const successRate = option.successRate || 0.65;
+    const roll = rng();
+    const baseAdjustment = riskBand.min + (riskBand.max - riskBand.min) * rng();
+    const resolvedAmount = riskBand.max < 0 ? -baseAdjustment : baseAdjustment;
+    const riskDelta = roll <= successRate
+        ? resolvedAmount
+        : Math.round(resolvedAmount * 0.45);
+
+    updatedEntity.risk = Math.max(0, Math.min(100, updatedEntity.risk - riskDelta));
+    updatedEntity.threat = getThreatFromRisk(updatedEntity.risk);
+
+    const outcomeLead = riskDelta >= 0 ? 'contained' : 'escalated';
+    const outcomeSummary = roll <= successRate
+        ? `${option.label} ${outcomeLead} ${updatedEntity.name} by ${Math.round(Math.abs(riskDelta))} risk.`
+        : `${option.label} only partially shifted ${updatedEntity.name}; follow-up pressure remains.`;
+
+    result.followUpEvent = createFollowUpEvent(event, option, updatedEntity);
+
+    result.log = {
+        id: `consequence_alert_${event.id}_${Date.now()}`,
+        time: Date.now(),
+        type: 'alert_response',
+        message: outcomeSummary,
+        entityId: updatedEntity.id,
+    };
 
     result.entities[entityIndex] = updatedEntity;
     return result;
